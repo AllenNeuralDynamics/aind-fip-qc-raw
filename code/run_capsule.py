@@ -1,3 +1,4 @@
+import argparse
 import csv
 import glob
 import json
@@ -189,8 +190,27 @@ def check_empty_channel_csvs(channel_names, channel_file_paths, local_tz):
     return evaluation
 
 
+def startup_jump(x, n=40):
+    """Frame of the latest rise above x1.5 in the first 15 min (x: frames x fibers at 20 Hz), or None."""
+    k = min(18000, len(x) // 5)
+    xs = median_filter(x[:k + 2 * n].astype(float), size=(n + 1, 1), mode="nearest")  # 2 s median
+    lr = np.log(xs[n:] / xs[:-n])[:k]  # vs the level 2 s earlier
+    hit = np.flatnonzero((lr > np.log(1.5)).any(axis=1))
+    if not len(hit):
+        return None
+    i = hit[np.flatnonzero(np.diff(hit, prepend=-2) > 1)[-1]]  # start of the last rise
+    return int(i + 1 + np.argmax(np.diff(xs[i:i + n + 1, np.argmax(lr[i])])))  # steepest frame in it
+
+
+def connected_rois(session_data):
+    """ROIs whose patch cord is connected per session.json (cords A-D are taken to be ROIs 0-3); all four if not listed."""
+    cords = {c["patch_cord_name"][-1]: c["fiber_name"] for st in session_data.get("data_streams", [])
+             for c in st.get("fiber_connections", [])}
+    return sorted(ord(k) - 65 for k, f in cords.items() if f != "disconnected") or list(range(4))
+
+
 def generate_metrics(data_lists, loaded_channels, rising_time, falling_time,
-                     cmos_floor_limits={"Green": 265, "Iso": 265, "Red": 265}):
+                     cmos_floor_limits={"Green": 265, "Iso": 265, "Red": 265}, rois=range(4)):
     """Generate QC metrics based on data.
 
     cmos_floor_limits: dict mapping channel name -> CMOS dark-floor threshold
@@ -198,6 +218,7 @@ def generate_metrics(data_lists, loaded_channels, rising_time, falling_time,
     These can be tuned per color.
     """
     sudden_change_limit = 2000
+    iso = dict(loaded_channels).get("Iso")
     channel_lengths = [len(data) for _, data in loaded_channels]
     floor_aves = {name: float(np.mean(data[:, -1])) for name, data in loaded_channels}
     metrics = {
@@ -216,6 +237,7 @@ def generate_metrics(data_lists, loaded_channels, rising_time, falling_time,
             for _, data in loaded_channels
         ),
         "IsSingleRecordingPerSession": len(data_lists[0]) == 1,
+        "StartupJump": startup_jump(iso[:, [1 + i for i in rois]]) if iso is not None else None,
     }
     return metrics
 
@@ -487,6 +509,7 @@ def main():
                 rising_time,
                 falling_time,
                 cmos_floor_limits=cmos_floor_limits,
+                rois=connected_rois(session_data),
             )
 
             # Plot data
@@ -625,7 +648,18 @@ def main():
                             ],
                             reference=str(ref_folder / "raw_traces.png"),
                         ),
-                    ],
+                    ] + ([
+                        QCMetric(
+                            name="Start-up jump time",
+                            description="Frame of the latest rise above x1.5 in Iso (connected fibers, first 15 min). "
+                            "Passes if within 100 frames or absent; later is an off-level start",
+                            value=metrics["StartupJump"],
+                            status_history=[
+                                Bool2Status((metrics["StartupJump"] or 0) <= 100, t=datetime.now(seattle_tz))
+                            ],
+                            reference=str(ref_folder / "raw_traces.png"),
+                        )
+                    ] if "Iso" in dict(loaded_channels) else []),
                 ),
                 create_evaluation(
                     "Single data file per channel in the session",
