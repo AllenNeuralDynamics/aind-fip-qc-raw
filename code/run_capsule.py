@@ -192,8 +192,8 @@ def check_empty_channel_csvs(channel_names, channel_file_paths, local_tz):
 
 def startup_jump(x, n=40):
     """Frame of the latest rise above x1.5 in the first 15 min (x: frames x fibers at 20 Hz), or None."""
-    xs = median_filter(x[:18000 + 2 * n].astype(float), size=(n + 1, 1), mode="nearest")  # 2 s median
-    lr = np.log(xs[n:] / xs[:-n])[:18000]  # vs the level 2 s earlier
+    xs = median_filter(x[:18000 + n].astype(float), size=(n + 1, 1), mode="nearest")[:18000]  # 2 s median
+    lr = np.log(xs[n:] / xs[:-n])  # vs the level 2 s earlier
     hit = np.flatnonzero((lr > np.log(1.5)).any(axis=1))
     if not len(hit):
         return None
