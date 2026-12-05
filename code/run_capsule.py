@@ -192,13 +192,12 @@ def check_empty_channel_csvs(channel_names, channel_file_paths, local_tz):
 
 def startup_jump(x, n=40):
     """Frame of the latest rise above x1.5 in the first 15 min (x: frames x fibers at 20 Hz), or None."""
-    k = min(18000, len(x) // 5)
-    xs = median_filter(x[:k + 2 * n].astype(float), size=(n + 1, 1), mode="nearest")  # 2 s median
-    lr = np.log(xs[n:] / xs[:-n])[:k]  # vs the level 2 s earlier
+    xs = median_filter(x[:18000 + 2 * n].astype(float), size=(n + 1, 1), mode="nearest")  # 2 s median
+    lr = np.log(xs[n:] / xs[:-n])[:18000]  # vs the level 2 s earlier
     hit = np.flatnonzero((lr > np.log(1.5)).any(axis=1))
     if not len(hit):
         return None
-    i = hit[np.flatnonzero(np.diff(hit, prepend=-2) > 1)[-1]]  # start of the last rise
+    i = hit[-1]  # last window still containing a rise
     return int(i + 1 + np.argmax(np.diff(xs[i:i + n + 1, np.argmax(lr[i])])))  # steepest frame in it
 
 
@@ -206,7 +205,7 @@ def connected_rois(session_data):
     """ROIs whose patch cord is connected per session.json (cords A-D are taken to be ROIs 0-3); all four if not listed."""
     cords = {c["patch_cord_name"][-1]: c["fiber_name"] for st in session_data.get("data_streams", [])
              for c in st.get("fiber_connections", [])}
-    return sorted(ord(k) - 65 for k, f in cords.items() if f != "disconnected") or list(range(4))
+    return sorted(ord(k) - 65 for k, f in cords.items() if f != "disconnected") if cords else list(range(4))
 
 
 def generate_metrics(data_lists, loaded_channels, rising_time, falling_time,
