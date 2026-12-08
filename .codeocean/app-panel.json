@@ -30,10 +30,10 @@
 			"id": "tRpcHlpGNjmoqXlb",
 			"name": "saturation-fraction-limit",
 			"param_name": "saturation-fraction-limit",
-			"description": "Max allowed fraction of frames at the uint16 max (65535) in any ROI of a channel before saturation QC fails",
+			"description": "Saturation QC fails when any ROI of a channel has at least this fraction of frames at the uint16 max (65535)",
 			"type": "text",
 			"value_type": "number",
-			"default_value": "0.01"
+			"default_value": "0.99"
 		}
 	]
 }
