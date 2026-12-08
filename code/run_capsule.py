@@ -261,17 +261,16 @@ def plot_saturation(loaded_channels, saturation_fractions, saturation_limit, res
             headroom,
             color=color_map[name],
             alpha=0.7,
-            edgecolor=["C3" if f else "none" for f in failed],
-            linewidth=2,
+            edgecolor="C3",
+            linewidth=[2 if f else 0 for f in failed],
         )
         ax.bar_label(bars, labels=[f"{frac:.1%} sat" for frac in fractions], fontsize=7)
-        ax.axhline(1.0, color="C3", linestyle="--", label=f"ceiling ({SATURATION_VALUE})")
+        ax.axhline(1.0, color="C3", linestyle="--")
         ax.set_xticks(rois)
         ax.set_xticklabels([f"ROI{i}" for i in rois])
         ax.set_ylim(0, 1.1)
         ax.set_title(f"{name}Ch {'SATURATED' if any(failed) else 'ok'}")
-        ax.legend(loc="lower right", fontsize=7)
-    axes[0].set_ylabel("max value / ceiling")
+    axes[0].set_ylabel(f"max value / {SATURATION_VALUE}")
     fig.tight_layout()
     fig.savefig(f"{results_folder}/saturation.png", dpi=300, bbox_inches="tight")
     fig.savefig(f"{results_folder}/saturation.pdf")
