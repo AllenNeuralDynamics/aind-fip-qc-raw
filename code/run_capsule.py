@@ -41,18 +41,23 @@ def parse_args():
                         help="CMOS dark-floor threshold for the Iso channel.")
     parser.add_argument("--red-floor-limit", type=int, default=265,
                         help="CMOS dark-floor threshold for the Red channel.")
-    parser.add_argument("--saturation-fraction-limit", type=float, default=0.99,
+    parser.add_argument("--saturation-fraction-limit", type=float, default=0.75,
                         help="Saturation QC fails when any ROI of a channel has at least "
-                             "this fraction of frames at the uint16 max (65535), i.e. the "
-                             "session is (nearly) fully saturated.")
+                             "this fraction of frames at or above 99%% of the uint16 max "
+                             "(65535).")
+    parser.add_argument("--saturation-pending-limit", type=float, default=0.5,
+                        help="Saturation QC is marked pending (for manual review) when "
+                             "any ROI has at least this fraction of saturated frames, but "
+                             "less than --saturation-fraction-limit.")
     args = parser.parse_args()
-    # A limit of 0 would fail every channel (any fraction is >= 0), values
-    # above 1 would pass even fully saturated ROIs, and nan fails everything.
-    # (nan and inf are rejected too: every comparison with nan is False.)
-    if not 0 < args.saturation_fraction_limit <= 1:
+    # A limit of 0 would flag every channel (any fraction is >= 0), values
+    # above 1 would pass even fully saturated ROIs. nan and inf are rejected
+    # too: every comparison with nan is False.
+    pending, fail = args.saturation_pending_limit, args.saturation_fraction_limit
+    if not 0 < pending <= fail <= 1:
         parser.error(
-            "--saturation-fraction-limit must be a finite fraction in (0, 1], "
-            f"got {args.saturation_fraction_limit}"
+            "saturation limits must satisfy 0 < --saturation-pending-limit <= "
+            f"--saturation-fraction-limit <= 1, got pending={pending}, fail={fail}"
         )
     return args
 
@@ -235,18 +240,32 @@ def generate_metrics(data_lists, loaded_channels, rising_time, falling_time,
 
 
 SATURATION_VALUE = np.iinfo(np.uint16).max  # 65535
+# A frame counts as saturated at or above 99% of the ceiling (same as HSFP).
+SATURATION_THRESHOLD = 0.99 * SATURATION_VALUE
 
 
 def compute_saturation_fractions(loaded_channels):
-    """Return {channel: [fraction of frames == 65535 for each ROI]}.
+    """Return {channel: [fraction of saturated frames for each ROI]}.
 
-    The ROI traces are the columns between the software timestamp (first
-    column) and the sensor floor (last column).
+    A frame is saturated when its value is >= SATURATION_THRESHOLD. The ROI
+    traces are the columns between the software timestamp (first column) and
+    the sensor floor (last column).
     """
     return {
-        name: np.mean(data[:, 1:-1] == SATURATION_VALUE, axis=0).tolist()
+        name: np.mean(data[:, 1:-1] >= SATURATION_THRESHOLD, axis=0).tolist()
         for name, data in loaded_channels
     }
+
+
+def saturation_status(max_fraction, pending_limit, fail_limit, t):
+    """QCStatus for a channel: FAIL, PENDING (manual review) or PASS."""
+    if max_fraction >= fail_limit:
+        status = Status.FAIL
+    elif max_fraction >= pending_limit:
+        status = Status.PENDING
+    else:
+        status = Status.PASS
+    return QCStatus(evaluator="Automated", status=status, timestamp=t.isoformat())
 
 
 def plot_cmos_trace_data(loaded_channels, results_folder, rig_id, experimenter):
@@ -693,9 +712,10 @@ def main():
                 ),
                 create_evaluation(
                     "No saturated signals",
-                    f"Fail when any ROI of a channel has >= {args.saturation_fraction_limit} "
-                    f"of its frames at the uint16 max ({SATURATION_VALUE}), i.e. the ROI is "
-                    "saturated for the whole session.",
+                    "A frame is saturated when it is >= 99% of the uint16 max "
+                    f"({SATURATION_VALUE}). Fail when any ROI of a channel has >= "
+                    f"{args.saturation_fraction_limit} of its frames saturated; pending "
+                    f"(manual review) when >= {args.saturation_pending_limit}.",
                     [
                         QCMetric(
                             name=f"Saturated frame fraction in {name} channel",
@@ -703,8 +723,10 @@ def main():
                                 f"ROI{roi}": frac for roi, frac in enumerate(fractions)
                             },
                             status_history=[
-                                Bool2Status(
-                                    max(fractions) < args.saturation_fraction_limit,
+                                saturation_status(
+                                    max(fractions),
+                                    pending_limit=args.saturation_pending_limit,
+                                    fail_limit=args.saturation_fraction_limit,
                                     t=datetime.now(seattle_tz),
                                 )
                             ],
