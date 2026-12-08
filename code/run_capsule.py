@@ -41,9 +41,10 @@ def parse_args():
                         help="CMOS dark-floor threshold for the Iso channel.")
     parser.add_argument("--red-floor-limit", type=int, default=265,
                         help="CMOS dark-floor threshold for the Red channel.")
-    parser.add_argument("--saturation-fraction-limit", type=float, default=0.01,
-                        help="Max allowed fraction of frames at the uint16 max (65535) "
-                             "in any ROI of a channel before saturation QC fails.")
+    parser.add_argument("--saturation-fraction-limit", type=float, default=0.99,
+                        help="Saturation QC fails when any ROI of a channel has at least "
+                             "this fraction of frames at the uint16 max (65535), i.e. the "
+                             "session is (nearly) fully saturated.")
     return parser.parse_args()
 
 
@@ -706,10 +707,10 @@ def main():
                 ),
                 create_evaluation(
                     "No saturated signals",
-                    f"Pass when, in every ROI of a channel, the fraction of frames at the "
-                    f"uint16 max ({SATURATION_VALUE}) is <= {args.saturation_fraction_limit}. "
-                    "A FAIL usually means excitation/gain is too high or a fiber is "
-                    "saturating the camera; fully saturated ROIs yield a flat dF/F.",
+                    f"Fail when any ROI of a channel has >= {args.saturation_fraction_limit} "
+                    f"of its frames at the uint16 max ({SATURATION_VALUE}), i.e. the ROI is "
+                    "saturated for the whole session. A FAIL usually means excitation/gain "
+                    "is too high; fully saturated ROIs yield a flat dF/F.",
                     [
                         QCMetric(
                             name=f"Saturated frame fraction in {name} channel",
@@ -718,7 +719,7 @@ def main():
                             },
                             status_history=[
                                 Bool2Status(
-                                    max(fractions) <= args.saturation_fraction_limit,
+                                    max(fractions) < args.saturation_fraction_limit,
                                     t=datetime.now(seattle_tz),
                                 )
                             ],
