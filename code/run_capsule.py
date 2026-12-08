@@ -45,7 +45,16 @@ def parse_args():
                         help="Saturation QC fails when any ROI of a channel has at least "
                              "this fraction of frames at the uint16 max (65535), i.e. the "
                              "session is (nearly) fully saturated.")
-    return parser.parse_args()
+    args = parser.parse_args()
+    # A limit of 0 would fail every channel (any fraction is >= 0), values
+    # above 1 would pass even fully saturated ROIs, and nan fails everything.
+    # (nan and inf are rejected too: every comparison with nan is False.)
+    if not 0 < args.saturation_fraction_limit <= 1:
+        parser.error(
+            "--saturation-fraction-limit must be a finite fraction in (0, 1], "
+            f"got {args.saturation_fraction_limit}"
+        )
+    return args
 
 
 def Bool2Status(boolean_value, t=None):
