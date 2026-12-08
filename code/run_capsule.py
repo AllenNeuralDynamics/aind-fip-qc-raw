@@ -240,22 +240,38 @@ def compute_saturation_fractions(loaded_channels):
     }
 
 
-def plot_saturation(saturation_fractions, saturation_limit, results_folder):
-    """Bar plot of the saturated-frame fraction per ROI for each channel."""
+def plot_saturation(loaded_channels, saturation_fractions, saturation_limit, results_folder):
+    """Headroom plot: each ROI's max value as a fraction of the uint16 ceiling.
+
+    Bars near 1.0 are close to saturating. Each bar is labeled with the
+    fraction of frames actually at the ceiling; ROIs that fail the saturation
+    check (fraction >= saturation_limit) are outlined in red.
+    """
     color_map = {"Green": "darkgreen", "Iso": "purple", "Red": "magenta"}
-    n_channels = len(saturation_fractions)
+    n_channels = len(loaded_channels)
     fig, axes = plt.subplots(1, n_channels, figsize=(4 * n_channels, 3), sharey=True)
     axes = np.atleast_1d(axes)
-    for ax, (name, fractions) in zip(axes, saturation_fractions.items()):
-        rois = range(len(fractions))
-        ax.bar(rois, fractions, color=color_map[name], alpha=0.7)
-        ax.axhline(saturation_limit, color="C3", linestyle="--", label="limit")
+    for ax, (name, data) in zip(axes, loaded_channels):
+        headroom = np.max(data[:, 1:-1], axis=0) / SATURATION_VALUE
+        fractions = saturation_fractions[name]
+        rois = range(len(headroom))
+        failed = [frac >= saturation_limit for frac in fractions]
+        bars = ax.bar(
+            rois,
+            headroom,
+            color=color_map[name],
+            alpha=0.7,
+            edgecolor=["C3" if f else "none" for f in failed],
+            linewidth=2,
+        )
+        ax.bar_label(bars, labels=[f"{frac:.1%} sat" for frac in fractions], fontsize=7)
+        ax.axhline(1.0, color="C3", linestyle="--", label=f"ceiling ({SATURATION_VALUE})")
         ax.set_xticks(rois)
         ax.set_xticklabels([f"ROI{i}" for i in rois])
-        ax.set_ylim(0, 1)
-        ax.set_title(f"{name}Ch max saturated: {max(fractions):.2%}")
-        ax.legend()
-    axes[0].set_ylabel(f"fraction of frames == {SATURATION_VALUE}")
+        ax.set_ylim(0, 1.1)
+        ax.set_title(f"{name}Ch {'SATURATED' if any(failed) else 'ok'}")
+        ax.legend(loc="lower right", fontsize=7)
+    axes[0].set_ylabel("max value / ceiling")
     fig.tight_layout()
     fig.savefig(f"{results_folder}/saturation.png", dpi=300, bbox_inches="tight")
     fig.savefig(f"{results_folder}/saturation.pdf")
@@ -542,7 +558,12 @@ def main():
             plot_sync_pulse_diff(rising_time, results_folder)
             freq_of_peak = plot_psd(loaded_channels, results_folder)
             saturation_fractions = compute_saturation_fractions(loaded_channels)
-            plot_saturation(saturation_fractions, args.saturation_fraction_limit, results_folder)
+            plot_saturation(
+                loaded_channels,
+                saturation_fractions,
+                args.saturation_fraction_limit,
+                results_folder,
+            )
 
             # Create evaluations with our timezone
             evaluations += [
