@@ -33,7 +33,9 @@
 			"description": "Saturation QC fails when any ROI of a channel has at least this fraction of frames at the uint16 max (65535)",
 			"type": "text",
 			"value_type": "number",
-			"default_value": "0.99"
+			"default_value": "0.99",
+			"minimum": 0,
+			"maximum": 1
 		}
 	]
 }
