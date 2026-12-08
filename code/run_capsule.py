@@ -1,3 +1,4 @@
+import argparse
 import csv
 import glob
 import json
@@ -40,6 +41,9 @@ def parse_args():
                         help="CMOS dark-floor threshold for the Iso channel.")
     parser.add_argument("--red-floor-limit", type=int, default=265,
                         help="CMOS dark-floor threshold for the Red channel.")
+    parser.add_argument("--saturation-fraction-limit", type=float, default=0.01,
+                        help="Max allowed fraction of frames at the uint16 max (65535) "
+                             "in any ROI of a channel before saturation QC fails.")
     return parser.parse_args()
 
 
@@ -218,6 +222,43 @@ def generate_metrics(data_lists, loaded_channels, rising_time, falling_time,
         "IsSingleRecordingPerSession": len(data_lists[0]) == 1,
     }
     return metrics
+
+
+SATURATION_VALUE = np.iinfo(np.uint16).max  # 65535
+
+
+def compute_saturation_fractions(loaded_channels):
+    """Return {channel: [fraction of frames == 65535 for each ROI]}.
+
+    The ROI traces are the columns between the software timestamp (first
+    column) and the sensor floor (last column).
+    """
+    return {
+        name: np.mean(data[:, 1:-1] == SATURATION_VALUE, axis=0).tolist()
+        for name, data in loaded_channels
+    }
+
+
+def plot_saturation(saturation_fractions, saturation_limit, results_folder):
+    """Bar plot of the saturated-frame fraction per ROI for each channel."""
+    color_map = {"Green": "darkgreen", "Iso": "purple", "Red": "magenta"}
+    n_channels = len(saturation_fractions)
+    fig, axes = plt.subplots(1, n_channels, figsize=(4 * n_channels, 3), sharey=True)
+    axes = np.atleast_1d(axes)
+    for ax, (name, fractions) in zip(axes, saturation_fractions.items()):
+        rois = range(len(fractions))
+        ax.bar(rois, fractions, color=color_map[name], alpha=0.7)
+        ax.axhline(saturation_limit, color="C3", linestyle="--", label="limit")
+        ax.set_xticks(rois)
+        ax.set_xticklabels([f"ROI{i}" for i in rois])
+        ax.set_ylim(0, 1)
+        ax.set_title(f"{name}Ch max saturated: {max(fractions):.2%}")
+        ax.legend()
+    axes[0].set_ylabel(f"fraction of frames == {SATURATION_VALUE}")
+    fig.tight_layout()
+    fig.savefig(f"{results_folder}/saturation.png", dpi=300, bbox_inches="tight")
+    fig.savefig(f"{results_folder}/saturation.pdf")
+    plt.show()
 
 
 def plot_cmos_trace_data(loaded_channels, results_folder, rig_id, experimenter):
@@ -499,6 +540,8 @@ def main():
             plot_sensor_floor(loaded_channels, results_folder)
             plot_sync_pulse_diff(rising_time, results_folder)
             freq_of_peak = plot_psd(loaded_channels, results_folder)
+            saturation_fractions = compute_saturation_fractions(loaded_channels)
+            plot_saturation(saturation_fractions, args.saturation_fraction_limit, results_folder)
 
             # Create evaluations with our timezone
             evaluations += [
@@ -659,6 +702,29 @@ def main():
                             ],
                             reference=str(ref_folder / "power_spectrum.png"),
                         ),
+                    ],
+                ),
+                create_evaluation(
+                    "No saturated signals",
+                    f"Pass when, in every ROI of a channel, the fraction of frames at the "
+                    f"uint16 max ({SATURATION_VALUE}) is <= {args.saturation_fraction_limit}. "
+                    "A FAIL usually means excitation/gain is too high or a fiber is "
+                    "saturating the camera; fully saturated ROIs yield a flat dF/F.",
+                    [
+                        QCMetric(
+                            name=f"Saturated frame fraction in {name} channel",
+                            value={
+                                f"ROI{roi}": frac for roi, frac in enumerate(fractions)
+                            },
+                            status_history=[
+                                Bool2Status(
+                                    max(fractions) <= args.saturation_fraction_limit,
+                                    t=datetime.now(seattle_tz),
+                                )
+                            ],
+                            reference=str(ref_folder / "saturation.png"),
+                        )
+                        for name, fractions in saturation_fractions.items()
                     ],
                 ),
             ]
