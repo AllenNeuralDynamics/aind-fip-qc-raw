@@ -686,8 +686,7 @@ def main():
                     "No saturated signals",
                     f"Fail when any ROI of a channel has >= {args.saturation_fraction_limit} "
                     f"of its frames at the uint16 max ({SATURATION_VALUE}), i.e. the ROI is "
-                    "saturated for the whole session. A FAIL usually means excitation/gain "
-                    "is too high; fully saturated ROIs yield a flat dF/F.",
+                    "saturated for the whole session.",
                     [
                         QCMetric(
                             name=f"Saturated frame fraction in {name} channel",
