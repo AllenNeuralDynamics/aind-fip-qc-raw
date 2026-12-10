@@ -25,6 +25,17 @@
 			"type": "text",
 			"value_type": "integer",
 			"default_value": "265"
+		},
+		{
+			"id": "tRpcHlpGNjmoqXlb",
+			"name": "saturation-fraction-limit",
+			"param_name": "saturation-fraction-limit",
+			"description": "Saturation QC fails when any ROI of a channel has at least this fraction of frames at the uint16 max (65535)",
+			"type": "text",
+			"value_type": "number",
+			"default_value": "0.75",
+			"minimum": 0,
+			"maximum": 1
 		}
 	]
 }

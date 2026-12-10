@@ -1,3 +1,4 @@
+import argparse
 import csv
 import glob
 import json
@@ -40,7 +41,20 @@ def parse_args():
                         help="CMOS dark-floor threshold for the Iso channel.")
     parser.add_argument("--red-floor-limit", type=int, default=265,
                         help="CMOS dark-floor threshold for the Red channel.")
-    return parser.parse_args()
+    parser.add_argument("--saturation-fraction-limit", type=float, default=0.75,
+                        help="Saturation QC fails when any ROI of a channel has at least "
+                             "this fraction of frames at or above 99%% of the uint16 max "
+                             "(65535).")
+    args = parser.parse_args()
+    # A limit of 0 would fail every channel (any fraction is >= 0), values
+    # above 1 would pass even fully saturated ROIs. nan and inf are rejected
+    # too: every comparison with nan is False.
+    if not 0 < args.saturation_fraction_limit <= 1:
+        parser.error(
+            "--saturation-fraction-limit must be a finite fraction in (0, 1], "
+            f"got {args.saturation_fraction_limit}"
+        )
+    return args
 
 
 def Bool2Status(boolean_value, t=None):
@@ -218,6 +232,38 @@ def generate_metrics(data_lists, loaded_channels, rising_time, falling_time,
         "IsSingleRecordingPerSession": len(data_lists[0]) == 1,
     }
     return metrics
+
+
+SATURATION_VALUE = np.iinfo(np.uint16).max  # 65535
+# A frame counts as saturated at or above 99% of the ceiling (same as HSFP).
+SATURATION_THRESHOLD = 0.99 * SATURATION_VALUE
+# ROIs with at least this fraction of saturated frames (but below the fail
+# limit) are marked pending for manual review.
+SATURATION_PENDING_FRACTION = 0.5
+
+
+def compute_saturation_fractions(loaded_channels):
+    """Return {channel: [fraction of saturated frames for each ROI]}.
+
+    A frame is saturated when its value is >= SATURATION_THRESHOLD. The ROI
+    traces are the columns between the software timestamp (first column) and
+    the sensor floor (last column).
+    """
+    return {
+        name: np.mean(data[:, 1:-1] >= SATURATION_THRESHOLD, axis=0).tolist()
+        for name, data in loaded_channels
+    }
+
+
+def saturation_status(max_fraction, fail_limit, t):
+    """QCStatus for a channel: FAIL, PENDING (manual review) or PASS."""
+    if max_fraction >= fail_limit:
+        status = Status.FAIL
+    elif max_fraction >= SATURATION_PENDING_FRACTION:
+        status = Status.PENDING
+    else:
+        status = Status.PASS
+    return QCStatus(evaluator="Automated", status=status, timestamp=t.isoformat())
 
 
 def plot_cmos_trace_data(loaded_channels, results_folder, rig_id, experimenter):
@@ -499,6 +545,7 @@ def main():
             plot_sensor_floor(loaded_channels, results_folder)
             plot_sync_pulse_diff(rising_time, results_folder)
             freq_of_peak = plot_psd(loaded_channels, results_folder)
+            saturation_fractions = compute_saturation_fractions(loaded_channels)
 
             # Create evaluations with our timezone
             evaluations += [
@@ -659,6 +706,30 @@ def main():
                             ],
                             reference=str(ref_folder / "power_spectrum.png"),
                         ),
+                    ],
+                ),
+                create_evaluation(
+                    "No saturated signals",
+                    "A frame is saturated when it is >= 99% of the uint16 max "
+                    f"({SATURATION_VALUE}). Fail when any ROI of a channel has >= "
+                    f"{args.saturation_fraction_limit} of its frames saturated; pending "
+                    f"(manual review) when >= {SATURATION_PENDING_FRACTION}.",
+                    [
+                        QCMetric(
+                            name=f"Saturated frame fraction in {name} channel",
+                            value={
+                                f"ROI{roi}": frac for roi, frac in enumerate(fractions)
+                            },
+                            status_history=[
+                                saturation_status(
+                                    max(fractions),
+                                    fail_limit=args.saturation_fraction_limit,
+                                    t=datetime.now(seattle_tz),
+                                )
+                            ],
+                            reference=str(ref_folder / "raw_traces.png"),
+                        )
+                        for name, fractions in saturation_fractions.items()
                     ],
                 ),
             ]
