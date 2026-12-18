@@ -203,8 +203,96 @@ def check_empty_channel_csvs(channel_names, channel_file_paths, local_tz):
     return evaluation
 
 
+def startup_jump(x, rois=None, floor=256, n=40, window=15 * 60 * 20):
+    """Return the start-up frame of each ROI's Iso trace and the latest of them.
+
+    An ROI's start-up is its largest rise over 2 s of the median-filtered trace
+    in the first `window` frames (15 min, so a restart at the end of a recording
+    does not count). It needs at least 100 counts and x2 after subtracting
+    `floor`, the CMOS dark floor; ROIs without one (unused, dark) are ignored.
+
+    Args:
+        x: Iso data, frames x ROIs, at 20 Hz.
+        rois: ROI index of each column of `x` (default: 0, 1, ...).
+        floor: CMOS dark floor [counts], subtracted before the ratio is taken.
+        n: Width of the rise in frames (2 s).
+        window: Number of frames searched for the start-up (15 min).
+
+    Returns:
+        Dict with "rois", a list of {"roi", "largest"} (the ROI's start-up
+        frame, or None), and "largest", the latest of those frames (None if no
+        ROI starts up).
+    """
+    # The n extra frames only feed the filter, so both ends of every rise lie
+    # inside the window.
+    xs = median_filter(x[: window + n].astype(float), size=(n + 1, 1), mode="nearest")
+    xs = xs[:window]
+    step = np.nan_to_num(xs[n:] - xs[:-n], nan=-np.inf)  # rise vs 2 s earlier
+    rois = list(range(x.shape[1])) if rois is None else list(rois)
+    out = []
+    for k, roi in enumerate(rois):
+        frame = None
+        if len(step):
+            j = int(np.argmax(step[:, k]))
+            before, after = xs[j, k] - floor, xs[j + n, k] - floor
+            if step[j, k] >= 100 and max(after, 10) >= 2 * max(before, 10):
+                frame = int(j + 1 + np.argmax(np.diff(xs[j : j + n + 1, k])))
+        out.append({"roi": int(roi), "largest": frame})
+    frames = [r["largest"] for r in out if r["largest"] is not None]
+    return {"largest": max(frames, default=None), "rois": out}
+
+
+def connected_rois(session_data):
+    """Return the ROIs with a connected patch cord per session.json.
+
+    Patch cords A-D or 0-3 are taken to be ROIs 0-3. All four ROIs are returned
+    if no connections are listed.
+    """
+    cords = {
+        c["patch_cord_name"][-1]: c["fiber_name"]
+        for st in session_data.get("data_streams") or []
+        for c in st.get("fiber_connections") or []
+    }
+    if not cords:
+        return list(range(4))
+    return sorted(
+        int(k) if k.isdigit() else ord(k.upper()) - 65
+        for k, fiber in cords.items()
+        if fiber != "disconnected"
+    )
+
+
+def _startup_jump_metrics(result, reference, tz):
+    """Return the start-up jump QC metric: the start-up frame of each ROI.
+
+    The value is a table with one row per connected ROI (`index`, as in
+    aind-fip-dff) and the ROI's start-up frame, None if it has none.
+    """
+    return [
+        QCMetric(
+            name="Start-up jump time",
+            description=(
+                "Frame of each connected Iso ROI's start-up jump: its largest 2 s "
+                "rise in the first 15 min, if at least 100 counts and x2 above "
+                "the dark floor (256). Empty if the ROI has none (unused or "
+                "already running). Passes if the latest ROI's jump is within 100 "
+                "frames (5 s) or no ROI starts up."
+            ),
+            value={
+                "index": [f"ROI {r['roi']}" for r in result["rois"]],
+                "jump_frame": [r["largest"] for r in result["rois"]],
+            },
+            status_history=[
+                Bool2Status((result["largest"] or 0) <= 100, t=datetime.now(tz))
+            ],
+            reference=str(reference),
+        )
+    ]
+
+
 def generate_metrics(data_lists, loaded_channels, rising_time, falling_time,
-                     cmos_floor_limits={"Green": 265, "Iso": 265, "Red": 265}):
+                     cmos_floor_limits={"Green": 265, "Iso": 265, "Red": 265},
+                     rois=range(4)):
     """Generate QC metrics based on data.
 
     cmos_floor_limits: dict mapping channel name -> CMOS dark-floor threshold
@@ -212,6 +300,7 @@ def generate_metrics(data_lists, loaded_channels, rising_time, falling_time,
     These can be tuned per color.
     """
     sudden_change_limit = 2000
+    iso = dict(loaded_channels).get("Iso")
     channel_lengths = [len(data) for _, data in loaded_channels]
     floor_aves = {name: float(np.mean(data[:, -1])) for name, data in loaded_channels}
     metrics = {
@@ -230,6 +319,11 @@ def generate_metrics(data_lists, loaded_channels, rising_time, falling_time,
             for _, data in loaded_channels
         ),
         "IsSingleRecordingPerSession": len(data_lists[0]) == 1,
+        "StartupJump": (
+            startup_jump(iso[:, [1 + i for i in rois]], rois=rois)
+            if iso is not None
+            else None
+        ),
     }
     return metrics
 
@@ -533,6 +627,7 @@ def main():
                 rising_time,
                 falling_time,
                 cmos_floor_limits=cmos_floor_limits,
+                rois=connected_rois(session_data),
             )
 
             # Plot data
@@ -672,7 +767,16 @@ def main():
                             ],
                             reference=str(ref_folder / "raw_traces.png"),
                         ),
-                    ],
+                    ]
+                    + (
+                        _startup_jump_metrics(
+                            metrics["StartupJump"],
+                            ref_folder / "raw_traces.png",
+                            seattle_tz,
+                        )
+                        if "Iso" in dict(loaded_channels)
+                        else []
+                    ),
                 ),
                 create_evaluation(
                     "Single data file per channel in the session",
